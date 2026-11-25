@@ -154,8 +154,8 @@ auth! = |base| {
 	}
 	(admin.release!)({})
 	var $out = []
-	for (user, method) in [("sqlb_scram", "SCRAM-SHA-256"), ("sqlb_md5", "md5"), ("sqlb_clear", "cleartext")] {
-		login = { ..base, user, database: "postgres" }
+	for (user, method, allow) in [("sqlb_scram", "SCRAM-SHA-256", [Scram]), ("sqlb_md5", "md5", [Scram, Md5]), ("sqlb_clear", "cleartext", [Scram, Cleartext])] {
+		login = { ..base, user, database: "postgres", allow }
 		good = match (PgCli.driver({ ..login, password: "reify-pw" }).acquire!)({}) {
 			Ok(c) => {
 				r = one!(c, "SELECT current_user")
@@ -174,6 +174,28 @@ auth! = |base| {
 		}
 		$out = $out.append(equal("${method}: a wrong password is refused (28P01)", bad, Err("28P01")))
 	}
+	# 03 R92: with no `allow`, only SCRAM-SHA-256 is answered; the password is never sent.
+	for (user, method) in [("sqlb_md5", "md5"), ("sqlb_clear", "cleartext password")] {
+		refused = match (PgCli.driver({ ..base, user, database: "postgres", password: "reify-pw" }).acquire!)({}) {
+			Ok(c) => {
+				(c.release!)({})
+				Ok({})
+			}
+			Err(Connection(why)) if why.contains("asks for ${method} authentication") and why.contains("allow") => Err("refused")
+			Err(e) => Err(Str.inspect(e))
+		}
+		$out = $out.append(equal("${method}: refused by default (03 R92)", refused, Err("refused")))
+	}
+	# 03 R85: a failed SCRAM login with a password that is not ASCII names SASLprep.
+	hint = match (PgCli.driver({ ..base, user: "sqlb_scram", database: "postgres", password: "pässwörd" }).acquire!)({}) {
+		Ok(c) => {
+			(c.release!)({})
+			Ok({})
+		}
+		Err(Server(f)) if f.code == "28P01" and f.message.contains("SASLprep") => Err("hint")
+		Err(e) => Err(Str.inspect(e))
+	}
+	$out = $out.append(equal("SCRAM-SHA-256: a refused password that is not ASCII names SASLprep (03 R85)", hint, Err("hint")))
 	Ok($out)
 }
 

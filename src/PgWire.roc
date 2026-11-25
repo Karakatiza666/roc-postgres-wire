@@ -35,15 +35,21 @@ PgWire :: [].{
 	## One statement's result. `status` is the status after it.
 	Reply : { columns : List(PgWire.Column), rows : List(List(PgWire.Value)), tag : Str, status : PgWire.Status }
 
+	## A password method the server may ask for.
+	Method : [Scram, Md5, Cleartext]
+
 	## The startup parameters. `password` is used only when the server asks.
 	## `nonce` is the SCRAM client nonce: printable ASCII without `,`, from a
-	## source of randomness of the platform.
-	Login : { user : Str, database : Str, password : Str, nonce : Str }
+	## source of randomness of the platform. `allow` lists the password methods
+	## the client answers; absent, only SCRAM-SHA-256 (03 R92). With no TLS, a
+	## false server can ask for `md5` or cleartext to read the password.
+	Login : { user : Str, database : Str, password : Str, nonce : Str, allow ?: List(PgWire.Method) }
 
 	## Opens the session: startup, authentication, until the first ReadyForQuery.
 	## `client_encoding` is UTF8 and `DateStyle` is ISO.
 	startup! : PgWire.Transport, PgWire.Login => Try(PgWire.Status, PgWire.Error)
 	startup! = |stream, login| {
+		allow = login.?allow ?? [Scram]
 		send!(stream, PgWire.startup_message(login.user, login.database))?
 		var $scram = Err(NotStarted)
 		var $budget = 1000
@@ -52,9 +58,16 @@ PgWire :: [].{
 			(kind, body) = read_message!(stream)?
 			match PgWire.decode(kind, body)? {
 				AuthOk => {}
-				AuthCleartext => send!(stream, PgWire.password_message(login.password))?
-				AuthMd5(salt) => send!(stream, PgWire.password_message(Md5.password(login.user, login.password, salt)))?
+				AuthCleartext => {
+					allowed(allow, Cleartext, "cleartext password")?
+					send!(stream, PgWire.password_message(login.password))?
+				}
+				AuthMd5(salt) => {
+					allowed(allow, Md5, "md5")?
+					send!(stream, PgWire.password_message(Md5.password(login.user, login.password, salt)))?
+				}
 				AuthSasl(mechanisms) => {
+					allowed(allow, Scram, "SCRAM-SHA-256")?
 					if !mechanisms.contains("SCRAM-SHA-256") {
 						return Err(Auth("the server offers no SASL mechanism this client has: ${Str.join_with(mechanisms, ", ")}"))
 					}
@@ -77,7 +90,13 @@ PgWire :: [].{
 						_ => return Err(Protocol("SASLFinal before SASLContinue"))
 					}
 				AuthOther(code) => return Err(Auth("the server asks for authentication method ${code.to_str()}, which this client does not support"))
-				Failure(e) => return Err(Server(e))
+				Failure(e) => {
+					scram = match $scram {
+						Ok(_) => Bool.True
+						Err(_) => Bool.False
+					}
+					return Err(Server(sasl_hint(e, scram, login.password)))
+				}
 				Ready(status) => return Ok(status)
 				_ => {}
 			}
@@ -386,3 +405,30 @@ expect {
 	PgWire.decode('T', body) == Ok(Columns([{ name: "id", oid: 20 }, { name: "name", oid: 25 }]))
 }
 expect PgWire.decode('?', []).is_err()
+
+## Refuses a password method that the login does not allow (03 R92).
+allowed : List(PgWire.Method), PgWire.Method, Str -> Try({}, PgWire.Error)
+allowed = |allow, method, name| {
+	known = allow.any(
+		|m| match (m, method) {
+			(Scram, Scram) | (Md5, Md5) | (Cleartext, Cleartext) => Bool.True
+			_ => Bool.False
+		},
+	)
+	if (known) Ok({}) else Err(Auth("the server asks for ${name} authentication, which this login does not allow (the option `allow`; the default is SCRAM-SHA-256 only)"))
+}
+
+## A failed SCRAM login with a password that is not ASCII: the client does not
+## apply SASLprep, so say so (03 R85).
+sasl_hint : PgWire.ServerError, Bool, Str -> PgWire.ServerError
+sasl_hint = |e, scram, password|
+	if scram and password.to_utf8().any(|b| b > 127) {
+		{ ..e, message: "${e.message} (the password is not ASCII, and this client does not apply SASLprep: use an ASCII password, or text that SASLprep does not change)" }
+	} else {
+		e
+	}
+
+expect allowed([Scram], Md5, "md5").is_err()
+expect allowed([Scram, Md5], Md5, "md5") == Ok({})
+expect sasl_hint({ code: "28P01", message: "m", detail: "", constraint: "" }, Bool.True, "pässword").message.contains("SASLprep")
+expect sasl_hint({ code: "28P01", message: "m", detail: "", constraint: "" }, Bool.True, "password").message == "m"
