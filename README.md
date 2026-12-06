@@ -2,7 +2,7 @@
 
 PostgreSQL's frontend/backend protocol (version 3) in pure Roc. The package imports no platform: your code gives it a byte stream (a TCP connection of basic-cli, basic-webserver or another platform), and the package logs in, sends statements and reads their results.
 
-Version 0.0.2.
+Version 0.0.3.
 
 ## Known limits
 
@@ -10,7 +10,7 @@ Read these before you use the package.
 
 | Limit | What it means for you |
 | --- | --- |
-| Compiler | Tested only with the `reify` fork of Roc, `nightly-reify-2026-11-30-ca3c36c` (the file `.roc-version`). Other compilers are not tested |
+| Compiler | Tested only with the `reify` fork of Roc, `nightly-reify-2026-11-30-dcc7c46` (the file `.roc-version`). Other compilers are not tested |
 | No TLS | Every byte is plain text on the network. Use it only on the same host, on a private network that you control, or through a local TLS tunnel (see "No TLS" below) |
 | Login methods | SCRAM-SHA-256 by default. `md5` and cleartext only when you name them in `allow` |
 | No SASLprep | With SCRAM, use an ASCII password (see "Login") |
@@ -147,7 +147,7 @@ Set `ROC` to the compiler. Each compiler run is capped (`scripts/capped.sh`: 16 
 
 ## Release bundle
 
-`scripts/bundle.sh [OUT]` writes `OUT/<hash>.tar.zst` (default `.tmp/bundle/`) and prints its URL under `URL_BASE` (default `https://github.com/Karakatiza666/roc-postgres-wire/releases/download/0.0.2`). Upload the file to that release. The package has no dependencies, so its bundle names no other URL.
+`scripts/bundle.sh [OUT]` writes `OUT/<hash>.tar.zst` (default `.tmp/bundle/`) and prints its URL under `URL_BASE` (default `https://github.com/Karakatiza666/roc-postgres-wire/releases/download/0.0.3`). Upload the file to that release. The package has no dependencies, so its bundle names no other URL.
 
 ## License
 
